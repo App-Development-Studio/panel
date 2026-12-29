@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-OMBfjHafeo5TJruZhKPgDL1ICfWlJgQXDTcLyCYUpWo='; style-src 'unsafe-inline'; connect-src https://api.github.com; img-src data: https://*.mzstatic.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-kEKPeCs0ZPFXqr/Zn22/nbNg34CgWvPAbc5ZRpPKj8A='; style-src 'unsafe-inline'; connect-src https://api.github.com; img-src data: https://*.mzstatic.com; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
 <meta name="color-scheme" content="light dark">
@@ -110,7 +110,13 @@ table { border-collapse: collapse; width: 100%; font-size: .95rem; }
 th, td { text-align: left; vertical-align: top; padding: .5rem .75rem .5rem 0; border-bottom: 1px solid var(--cizgi); }
 th { font-weight: 600; color: var(--soluk); white-space: nowrap; }
 td:not(:first-child) { font-variant-numeric: tabular-nums; }
-.kirilim td:not(:first-child) { white-space: nowrap; }
+.kirilim td:not(:first-child), .fiyatlar td:last-child { white-space: nowrap; }
+.fiyatlar { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: .8rem 1.5rem; align-items: start; margin-top: .5rem; }
+.fiyatlar table { font-size: .9rem; }
+.fiyatlar caption { text-align: left; font-weight: 600; padding-bottom: .2rem; }
+.fiyatlar td { padding-block: .3rem; }
+.fiyatlar td:last-child { text-align: right; padding-right: 0; }
+.fiyatlar .ipucu { grid-column: 1 / -1; }
 .kirilim td p { color: var(--soluk); font-size: .9rem; }
 tfoot td { font-weight: 650; border: 0; }
 .grafik svg { display: block; max-width: 100%; touch-action: pan-y; }
@@ -550,6 +556,23 @@ const appleGorseliMi = (url) => /^https:\/\/[\w-]+\.mzstatic\.com\//.test(url ??
 
 /** Apple görselinin adresinde boy yazar: ".../320x480bb.jpg" */
 const buyukGorsel = (url) => url.replace(/\/\d+x\d+bb\.(\w+)$/, "/1000x2000bb.$1");
+
+/**
+ * Ülke ülke fiyat listesi: [{ulke: "us", satirlar: [{ad, fiyat}]}]. Para ödenmeyen ülke yazılmaz.
+ * Paketler ülkeler arasında eşleştirilmez: Apple her ülkede farklı paketleri, çoğu kez aynı adla gösterir.
+ */
+function fiyatListesi(kayit) {
+  const indirme = kayit?.indirme ?? {};
+  const paketler = kayit?.satin_alma ?? {};
+  const sira = [...new Set(["us", "tr", ...Object.keys(indirme), ...Object.keys(paketler)])];
+  return sira.filter((u) => indirme[u]?.tutar > 0 || paketler[u]?.length).map((ulke) => {
+    const f = indirme[ulke];
+    const tekil = new Map((paketler[ulke] ?? []).map((p) => [`${p.ad} ${p.fiyat}`, p]));
+    const satirlar = [...tekil.values()];
+    if (f) satirlar.unshift({ ad: "İndirme", fiyat: f.tutar > 0 ? new Intl.NumberFormat("tr-TR", { style: "currency", currency: f.para }).format(f.tutar) : "Ücretsiz" });
+    return { ulke, satirlar };
+  });
+}
 
 // Panel gerçek veri olmadan denenebilsin diye hazırlanmış uydurma kayıtlar.
 const GUN = 864e5;
@@ -1215,13 +1238,24 @@ function gorselAc(ad, gorseller, ilk) {
   pencere.showModal();
 }
 
+const ulkeAdi = (kod) => (kod === "us" ? "ABD" : new Intl.DisplayNames("tr", { type: "region" }).of(kod.toUpperCase()));
+
+function fiyatlar(kayit) {
+  const liste = fiyatListesi(kayit);
+  if (!liste.length) return null;
+  return h("div", { class: "fiyatlar" },
+    liste.map(({ ulke, satirlar }) => h("table", {}, h("caption", {}, `${ulkeAdi(ulke)} fiyatları`),
+      h("tbody", {}, satirlar.map((s) => h("tr", {}, h("td", {}, s.ad), h("td", {}, s.fiyat)))))),
+    kayit.fiyat_tarihi ? h("p", { class: "ipucu" }, `App Store'dan ${gunYaz(kayit.fiyat_tarihi)} günü alındı.`) : null);
+}
+
 /** Uygulama başlığı, simgesi ve ekran görüntüleri. Kayıt App Store kimliğiyle bulunur. */
 function uygulamaKarti(u, ...bilgi) {
   const kayit = durum.uygulamalar[uygulamaKimligi(u)];
   const gorseller = (kayit?.gorseller ?? []).filter(appleGorseliMi);
   return h("div", { class: "rakip" },
     h("div", { class: "uygulama-basligi" }, appleGorseliMi(kayit?.simge) ? h("img", { src: kayit.simge, alt: "", width: 44, height: 44, loading: "lazy" }) : null, h("h3", {}, baglanti(u.url, u.ad))),
-    bilgi,
+    bilgi, fiyatlar(kayit),
     gorseller.length ? h("ul", { class: "gorseller", "aria-label": `${u.ad} ekran görüntüleri`, tabindex: 0 }, gorseller.map((g, i) =>
       h("li", {}, h("button", { type: "button", "aria-label": `${i + 1}. ekran görüntüsünü büyüt`, onclick: () => gorselAc(u.ad, gorseller, i) }, h("img", { src: g, alt: "", loading: "lazy", height: 260 }))))) : null);
 }
