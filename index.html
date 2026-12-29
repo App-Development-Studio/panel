@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-kEKPeCs0ZPFXqr/Zn22/nbNg34CgWvPAbc5ZRpPKj8A='; style-src 'unsafe-inline'; connect-src https://api.github.com; img-src data: https://*.mzstatic.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-bgrAgLtmQKpp/MwXDjrTDIaiqTN7swqCYk+WXj2zd1w='; style-src 'unsafe-inline'; connect-src https://api.github.com; img-src data: https://*.mzstatic.com; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
 <meta name="color-scheme" content="light dark">
@@ -45,6 +45,9 @@ input[type=file] { max-width: 100%; }
 #menu a { flex: 1; padding: 1rem .25rem; text-align: center; text-decoration: none; color: var(--soluk); }
 #menu a[aria-current] { color: var(--vurgu); font-weight: 650; box-shadow: inset 0 3px var(--vurgu); }
 #ornek-seridi { background: var(--uyari-zemin); color: var(--uyari); padding: .5rem 1rem; font-size: .9rem; text-align: center; }
+/* Aşağı çekince yenileme: yükseklik parmağı izler, bırakınca kapanır. */
+#cek { height: 0; overflow: hidden; display: flex; align-items: flex-end; justify-content: center; line-height: 3rem; color: var(--soluk); font-size: .925rem; }
+@media (prefers-reduced-motion: no-preference) { #cek:not(.cekiliyor) { transition: height .2s ease-out; } }
 main { max-width: 1240px; margin: 0 auto; padding: 1.25rem 1rem; }
 .dar { max-width: 760px; margin: 0 auto; }
 .ust { display: grid; gap: .4rem; margin-bottom: 1.25rem; }
@@ -217,6 +220,7 @@ body:has(#kayit:not([hidden])) { padding-bottom: 14rem; }
   <a href="#/ayarlar">Ayarlar</a>
 </nav>
 <p id="ornek-seridi" hidden>Örnek veriler gösteriliyor. Fikirler uydurma, değişiklikler saklanmaz.</p>
+<div id="cek" role="status"></div>
 <main id="uygulama"></main>
 <div id="kayit" role="region" aria-label="Kaydedilmemiş değişiklikler" hidden></div>
 <div id="bildirim" role="status" aria-live="polite"></div>
@@ -1275,7 +1279,7 @@ function detayEkrani(f) {
   const rakipKimlikleri = new Set((n?.rakipler ?? []).map(uygulamaKimligi).filter(Boolean));
   const digerUygulamalar = (f.uygulamalar ?? []).filter((u) => !rakipKimlikleri.has(uygulamaKimligi(u)));
   const nedenliler = gecmis.filter((g) => g.nedenler?.length).toReversed();
-  const not = h("textarea", { rows: 3, id: "karar-notu", value: karar?.not ?? "" });
+  const not = h("textarea", { rows: 3, id: "karar-notu" }, karar?.not ?? "");
   return h("article", { class: "detay" },
     h("a", { href: "#/", class: "geri" }, "Listeye dön"),
     h("header", {}, h("div", {}, h("h1", { tabindex: -1 }, f.ad), f.ozet ? h("p", {}, f.ozet) : null), h("div", { class: "puan buyuk" }, h("b", {}, f.puan === null ? "–" : ondalik(f.puan)), degisimYaz(f))),
@@ -1395,12 +1399,13 @@ async function baglan(anahtar, kalici) {
   const oldu = await is;
   if (oldu && kalici !== undefined) sakla.yaz(anahtar, kalici);
   ciz();
+  if (oldu) scrollTo(0, 0);
 }
 
 async function ornekAc() {
   durum.ornek = true;
   durum.depo = bellekDeposu({ [YOL.ayarlar]: JSON.parse(document.getElementById("ornek-ayarlar").textContent), ...ornekVeri() });
-  if (await calistir(() => yukle())) ciz();
+  if (await calistir(() => yukle())) { ciz(); scrollTo(0, 0); }
 }
 
 function girisEkrani() {
@@ -1461,6 +1466,58 @@ document.addEventListener("visibilitychange", async () => {
   if (!durum.depo || durum.ornek || taslak.liste.length || yazarken || Date.now() - sonGorunme < 6e5) return;
   if (await calistir(() => yukle())) ciz();
 });
+
+// ---- Aşağı çekince yenileme ----
+// Ana ekrana eklenen sayfada Safari'nin kendi yenilemesi çalışmaz, hareket burada izlenir.
+const CEKME_ESIGI = 64;
+const fikirlerde = () => !!durum.depo && !!kok.querySelector(".ikili");
+const notYarim = () => { const n = document.getElementById("karar-notu"); return !!n && n.value !== n.defaultValue; };
+let cekme = null;
+
+function cekmeGoster(boy, metin, parmakta = false) {
+  const e = document.getElementById("cek");
+  e.classList.toggle("cekiliyor", parmakta);
+  e.style.height = `${boy}px`;
+  if (e.textContent !== metin) e.textContent = metin;
+}
+
+async function fikirleriYenile() {
+  cekmeGoster(48, "Yenileniyor");
+  const oldu = await calistir(() => yukle());
+  cekmeGoster(0, "");
+  if (!oldu) return;
+  // Beklerken başka sayfaya geçildiyse veya not yazılmaya başlandıysa ekran bozulmaz.
+  if (fikirlerde() && !notYarim()) ciz();
+  bildir("Fikirler yenilendi.");
+}
+
+addEventListener("touchstart", (e) => {
+  const uygun = e.touches.length === 1 && scrollY <= 0 && !durum.mesgul && fikirlerde() && !notYarim()
+    && !e.target.closest("dialog, textarea, #menu") && !(e.target.closest(".detay")?.scrollTop > 0);
+  if (cekme?.basladi) cekmeGoster(0, "");
+  cekme = uygun ? { x: e.touches[0].clientX, y: e.touches[0].clientY, basladi: false, boy: 0 } : null;
+}, { passive: true });
+
+addEventListener("touchmove", (e) => {
+  if (!cekme) return;
+  const dx = e.touches[0].clientX - cekme.x, dy = e.touches[0].clientY - cekme.y;
+  if (!cekme.basladi) {
+    // İlk hareket yana veya yukarıysa kaydırma tarayıcıya bırakılır.
+    if (dy <= Math.abs(dx) || !e.cancelable) { cekme = null; return; }
+    cekme.basladi = true;
+  }
+  e.preventDefault();
+  cekme.boy = Math.min(96, Math.max(0, dy) * 0.5);
+  cekmeGoster(cekme.boy, cekme.boy >= CEKME_ESIGI ? "Bırakınca yenilenir" : "Yenilemek için çek", true);
+}, { passive: false });
+
+addEventListener("touchend", () => {
+  const c = cekme;
+  cekme = null;
+  if (!c?.basladi) return;
+  if (c.boy >= CEKME_ESIGI && !durum.mesgul) fikirleriYenile(); else cekmeGoster(0, "");
+});
+addEventListener("touchcancel", () => { if (cekme?.basladi) cekmeGoster(0, ""); cekme = null; });
 
 const kayitli = sakla.oku();
 if (SUNUCUDA) baglan(null); else if (kayitli) baglan(kayitli); else ciz();
