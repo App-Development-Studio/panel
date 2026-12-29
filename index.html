@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-hgnPD2FEfy9Kgf28srtZ2xGMdvAforAVqqTYCn9W1ZM='; style-src 'unsafe-inline'; connect-src https://api.github.com; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-OMBfjHafeo5TJruZhKPgDL1ICfWlJgQXDTcLyCYUpWo='; style-src 'unsafe-inline'; connect-src https://api.github.com; img-src data: https://*.mzstatic.com; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
 <meta name="color-scheme" content="light dark">
@@ -87,7 +87,19 @@ summary { cursor: pointer; padding: .4rem 0; }
 .detay p, .detay li { max-width: 70ch; }
 .detay ul { margin: 0; padding-left: 1.2rem; }
 .rakip { display: grid; gap: .15rem; }
-.rakip + .rakip { margin-top: .5rem; }
+.rakip + .rakip { margin-top: .9rem; }
+.uygulama-basligi { display: flex; align-items: center; gap: .7rem; }
+.uygulama-basligi img { border-radius: 10px; flex: none; }
+.detay section, .rakip { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.detay .gorseller { list-style: none; display: flex; gap: .6rem; overflow-x: auto; margin: .5rem 0 0; padding: 4px 4px .6rem; }
+.gorseller li { flex: none; }
+.gorseller button { padding: 0; border: 0; border-radius: 10px; background: var(--vurgu-acik); display: block; overflow: hidden; }
+.gorseller img { display: block; height: 260px; width: auto; min-width: 118px; }
+.gorsel-pencere { border: 0; padding: 1rem; border-radius: 12px; background: var(--yuzey); color: inherit; max-width: 96vw; max-height: 96dvh; }
+.gorsel-pencere[open] { display: grid; gap: .8rem; justify-items: center; }
+.gorsel-pencere::backdrop { background: rgb(0 0 0 / .7); }
+.gorsel-pencere img { max-width: 100%; height: calc(96dvh - 7rem); object-fit: contain; }
+.gorsel-pencere .dugmeler { align-items: center; justify-content: center; }
 .karar { background: var(--vurgu-acik); border-radius: 8px; padding: 1rem; display: grid; gap: .6rem; justify-items: start; }
 .karar form { display: grid; grid-template-columns: minmax(0, 1fr); gap: .5rem; width: 100%; justify-items: start; }
 .olay li { color: var(--murekkep); }
@@ -391,7 +403,8 @@ class GitHubHatasi extends Error {
   constructor(durum, mesaj) { super(mesaj); this.durum = durum; }
 }
 
-function durumMetni(durum, basliklar) {
+function durumMetni(durum, basliklar, sunucudan) {
+  if (sunucudan && durum === 401) return "Sunucudaki GitHub anahtarının süresi dolmuş veya anahtar geçersiz. Cloudflare'deki GITHUB_TOKEN değerini yenile.";
   if (durum === 401) return "Erişim anahtarı geçersiz veya süresi dolmuş. Yeni bir anahtar oluştur.";
   if ((durum === 403 || durum === 429) && basliklar.get("x-ratelimit-remaining") === "0") return "GitHub istek sınırı doldu. Bir saat içinde yeniden dene.";
   if (durum === 403) return "Anahtarın bu işlem için izni yok. Contents izni \"Read and write\" olmalı.";
@@ -399,15 +412,22 @@ function durumMetni(durum, basliklar) {
   return `GitHub isteği tamamlanamadı (kod ${durum}).`;
 }
 
+/**
+ * `anahtar` verilirse doğrudan GitHub'a bağlanır. null ise istekler panelin kendi sunucusuna gider,
+ * anahtarı o ekler (sunucu/istek.js).
+ */
 function depo(anahtar, getir = (...a) => fetch(...a)) {
+  const sunucudan = anahtar === null;
   async function istek(yol, { yontem = "GET", govde, ham = false, yoksaNull = false } = {}) {
     let yanit;
     try {
-      yanit = await getir(`https://api.github.com/repos/${REPO}${yol}`, {
+      yanit = await getir(sunucudan ? `/api${yol}` : `https://api.github.com/repos/${REPO}${yol}`, {
         method: yontem,
         cache: "no-store",
+        // Oturum bitince Cloudflare isteği giriş sayfasına yönlendirir. Yönlendirme izlenmez, aşağıda anlatılır.
+        ...(sunucudan && { redirect: "manual" }),
         headers: {
-          Authorization: `Bearer ${anahtar}`,
+          ...(sunucudan ? { "X-Panel": "1" } : { Authorization: `Bearer ${anahtar}` }),
           Accept: ham ? "application/vnd.github.raw+json" : "application/vnd.github+json",
           ...(govde && { "Content-Type": "application/json" }),
         },
@@ -416,8 +436,9 @@ function depo(anahtar, getir = (...a) => fetch(...a)) {
     } catch {
       throw new GitHubHatasi(0, "GitHub'a ulaşılamadı. İnternet bağlantını kontrol et.");
     }
+    if (yanit.type === "opaqueredirect") throw new GitHubHatasi(0, "Oturumun sona erdi. Sayfayı yenileyip yeniden giriş yap.");
     if (yoksaNull && yanit.status === 404) return null;
-    if (!yanit.ok) throw new GitHubHatasi(yanit.status, durumMetni(yanit.status, yanit.headers));
+    if (!yanit.ok) throw new GitHubHatasi(yanit.status, durumMetni(yanit.status, yanit.headers, sunucudan));
     return ham ? yanit.text() : yanit.json();
   }
 
@@ -521,6 +542,14 @@ function grupla(fikirler, kararlar) {
   g.secilen.sort((a, b) => kararlar[b.id].tarih.localeCompare(kararlar[a.id].tarih));
   return g;
 }
+
+/** App Store kimliği: kayıttaki alan veya bağlantıdaki /id123 bölümü. */
+const uygulamaKimligi = (u) => u.app_store_id ?? /\bid(\d+)/.exec(u.url ?? "")?.[1] ?? null;
+
+const appleGorseliMi = (url) => /^https:\/\/[\w-]+\.mzstatic\.com\//.test(url ?? "");
+
+/** Apple görselinin adresinde boy yazar: ".../320x480bb.jpg" */
+const buyukGorsel = (url) => url.replace(/\/\d+x\d+bb\.(\w+)$/, "/1000x2000bb.$1");
 
 // Panel gerçek veri olmadan denenebilsin diye hazırlanmış uydurma kayıtlar.
 const GUN = 864e5;
@@ -955,12 +984,14 @@ function ayarEkrani(md, taslak, acikBolumler, yenile) {
 }
 
 
-const YOL = { ayarlar: "docs/ayarlar.md", fikirler: "veri/fikirler.json", kararlar: "veri/kararlar.json", tarama: "veri/tarama.json", gonderiler: "veri/gonderiler.json" };
+const YOL = { ayarlar: "docs/ayarlar.md", fikirler: "veri/fikirler.json", kararlar: "veri/kararlar.json", tarama: "veri/tarama.json", gonderiler: "veri/gonderiler.json", uygulamalar: "veri/uygulamalar.json" };
 const ANAHTAR = "studyo-panel-anahtar";
+// Sayfayı sunucu/ veriyorsa giriş e-posta koduyla yapılır, tarayıcıda anahtar bulunmaz.
+const SUNUCUDA = document.documentElement.hasAttribute("data-sunucu");
 const kok = document.getElementById("uygulama");
 
 const durum = {
-  depo: null, ornek: false, md: "", ayar: null, fikirler: [], kararlar: {}, tarama: null, gonderiler: [],
+  depo: null, ornek: false, md: "", ayar: null, fikirler: [], kararlar: {}, tarama: null, gonderiler: [], uygulamalar: {},
   sekme: "liste", acikBolumler: new Set(["Platformlar"]), mesgul: false,
 };
 const taslak = new Taslak(() => kayitCubugu());
@@ -1015,14 +1046,15 @@ async function calistir(is, tamamMesaji) {
 }
 
 // ---- Veri ----
-async function yukle() {
-  const [md, fikirler, kararlar, tarama, gonderiler] = await durum.depo.oku(Object.values(YOL));
+async function yukle(kaynak = durum.depo) {
+  const [md, fikirler, kararlar, tarama, gonderiler, uygulamalar] = await kaynak.oku(Object.values(YOL));
   if (!md) throw new GitHubHatasi(404, `${YOL.ayarlar} dosyası repoda bulunamadı.`);
   durum.md = md;
   durum.ayar = degerler(md);
   durum.fikirler = fikirler ? JSON.parse(fikirler).fikirler : [];
   durum.kararlar = kararlar ? JSON.parse(kararlar).kararlar : {};
   durum.tarama = tarama && JSON.parse(tarama);
+  durum.uygulamalar = uygulamalar ? JSON.parse(uygulamalar).uygulamalar : {};
   durum.gonderiler = gonderiler ? JSON.parse(gonderiler).gonderiler : [];
 }
 
@@ -1162,6 +1194,38 @@ function grafik(gecmis) {
 const bolum = (ad, ...icerik) => h("section", {}, h("h2", {}, ad), ...icerik);
 const maddeler = (liste) => h("ul", {}, (liste ?? []).map((x) => h("li", {}, x)));
 
+/** Ekran görüntüsünü büyütür. Apple büyük boyu vermezse listedeki boy gösterilir. */
+function gorselAc(ad, gorseller, ilk) {
+  let i = ilk;
+  const resim = h("img", { alt: "", onerror: () => { if (resim.src !== gorseller[i]) resim.src = gorseller[i]; } });
+  const sayac = h("p", { role: "status" });
+  const git = (yeni) => {
+    i = (yeni + gorseller.length) % gorseller.length;
+    resim.src = buyukGorsel(gorseller[i]);
+    resim.alt = `${ad}, ${i + 1}. ekran görüntüsü`;
+    sayac.textContent = `${i + 1} / ${gorseller.length}`;
+  };
+  const pencere = h("dialog", { class: "gorsel-pencere", "aria-label": `${ad} ekran görüntüleri`,
+    onclose: () => pencere.remove(), onclick: (e) => { if (e.target === pencere) pencere.close(); },
+    onkeydown: (e) => { const a = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (a) git(i + a); },
+  }, resim, h("div", { class: "dugmeler" }, h("button", { type: "button", onclick: () => git(i - 1) }, "Önceki"), sayac,
+    h("button", { type: "button", onclick: () => git(i + 1) }, "Sonraki"), h("button", { type: "button", class: "ana", onclick: () => pencere.close() }, "Kapat")));
+  git(ilk);
+  document.body.append(pencere);
+  pencere.showModal();
+}
+
+/** Uygulama başlığı, simgesi ve ekran görüntüleri. Kayıt App Store kimliğiyle bulunur. */
+function uygulamaKarti(u, ...bilgi) {
+  const kayit = durum.uygulamalar[uygulamaKimligi(u)];
+  const gorseller = (kayit?.gorseller ?? []).filter(appleGorseliMi);
+  return h("div", { class: "rakip" },
+    h("div", { class: "uygulama-basligi" }, appleGorseliMi(kayit?.simge) ? h("img", { src: kayit.simge, alt: "", width: 44, height: 44, loading: "lazy" }) : null, h("h3", {}, baglanti(u.url, u.ad))),
+    bilgi,
+    gorseller.length ? h("ul", { class: "gorseller", "aria-label": `${u.ad} ekran görüntüleri`, tabindex: 0 }, gorseller.map((g, i) =>
+      h("li", {}, h("button", { type: "button", "aria-label": `${i + 1}. ekran görüntüsünü büyüt`, onclick: () => gorselAc(u.ad, gorseller, i) }, h("img", { src: g, alt: "", loading: "lazy", height: 260 }))))) : null);
+}
+
 /** Uygulamanın her listedeki en son görülen sırası. */
 function siraYaz(siralar) {
   const son = new Map((siralar ?? []).map((s) => [`${s.pazar} ${s.liste}`, s]));
@@ -1173,6 +1237,9 @@ function detayEkrani(f) {
   const karar = durum.kararlar[f.id];
   const n = f.inceleme;
   const gecmis = f.gecmis ?? [];
+  // Rakip olarak incelenen uygulama ikinci kez listelenmez.
+  const rakipKimlikleri = new Set((n?.rakipler ?? []).map(uygulamaKimligi).filter(Boolean));
+  const digerUygulamalar = (f.uygulamalar ?? []).filter((u) => !rakipKimlikleri.has(uygulamaKimligi(u)));
   const nedenliler = gecmis.filter((g) => g.nedenler?.length).toReversed();
   const not = h("textarea", { rows: 3, id: "karar-notu", value: karar?.not ?? "" });
   return h("article", { class: "detay" },
@@ -1189,10 +1256,10 @@ function detayEkrani(f) {
       n.sure ? bolum("Yapım süresi", h("p", { class: n.sure.uzun ? "uyari-metin" : "" }, n.sure.metin)) : null,
       bolum("İş gereksinimi", h("p", {}, n.sorun), h("h3", {}, "İlk sürümde olması şart"), maddeler(n.ozellikler), h("h3", {}, "Nasıl para kazanır"), h("p", {}, n.gelir_modeli)),
       bolum(`Ekranlar (${n.ekranlar?.length ?? 0})`, h("p", {}, (n.ekranlar ?? []).join(", "))),
-      bolum("Rakipler", (n.rakipler ?? []).map((r) => h("div", { class: "rakip" }, h("h3", {}, baglanti(r.url, r.ad)), h("p", {}, r.ne_yapar), h("p", {}, h("strong", {}, "Fiyat: "), r.fiyat), h("p", {}, h("strong", {}, "En çok şikâyet: "), r.sikayet)))),
+      bolum("Rakipler", (n.rakipler ?? []).map((r) => uygulamaKarti(r, h("p", {}, r.ne_yapar), h("p", {}, h("strong", {}, "Fiyat: "), r.fiyat), h("p", {}, h("strong", {}, "En çok şikâyet: "), r.sikayet)))),
     ] : bolum("İnceleme notu", h("p", {}, "Ajan bu fikrin inceleme notunu henüz yazmadı.")),
     f.hedef_kitle ? bolum("Kimin için", h("p", {}, f.hedef_kitle)) : null,
-    f.uygulamalar?.length ? bolum(`Benzer uygulamalar (${f.uygulamalar.length})`, f.uygulamalar.map((u) => h("div", { class: "rakip" }, h("h3", {}, baglanti(u.url, u.ad)), h("p", {}, siraYaz(u.siralar))))) : null,
+    digerUygulamalar.length ? bolum(`${n?.rakipler?.length ? "Diğer benzer uygulamalar" : "Benzer uygulamalar"} (${digerUygulamalar.length})`, digerUygulamalar.map((u) => uygulamaKarti(u, h("p", {}, siraYaz(u.siralar))))) : null,
     bolum("Puan nereden geliyor", h("div", { class: "kaydir" }, h("table", { class: "kirilim" },
       h("thead", {}, h("tr", {}, ["Ölçüt", "Not", "Katkı"].map((x) => h("th", {}, x)))),
       h("tbody", {}, k.map((x) => h("tr", {}, h("td", {}, h("strong", {}, x.ad), x.neden ? h("p", {}, x.neden) : null), h("td", {}, x.not === null ? "Veri yok" : ondalik(x.not)), h("td", {}, `${ondalik(x.katki)} / ${x.agirlik}`)))),
@@ -1263,7 +1330,7 @@ function ayarlarSayfasi() {
   return h("div", { class: "dar" }, h("header", { class: "ust" }, h("h1", {}, "Ayarlar"), h("p", {}, "Değişiklikler GitHub'daki ayarlar dokümanına yazılır. Puanlar sonraki taramada yeni ayarlarla hesaplanır.")),
     kap,
     h("p", { class: "baglanti-durumu" }, durum.ornek ? "Örnek verilerle geziyorsun, değişiklikler saklanmaz." : `${REPO} reposuna bağlısın.`, " ",
-      h("button", { type: "button", class: "ince", onclick: cik }, durum.ornek ? "Örnekten çık" : "Bu cihazda bağlantıyı kes")));
+      h("button", { type: "button", class: "ince", onclick: cik }, durum.ornek ? "Örnekten çık" : SUNUCUDA ? "Çıkış yap" : "Bu cihazda bağlantıyı kes")));
 }
 
 function kayitCubugu() {
@@ -1279,6 +1346,7 @@ function kayitCubugu() {
 
 // ---- Giriş ----
 function cik() {
+  if (SUNUCUDA && !durum.ornek) { taslak.temizle(); location.href = "/cdn-cgi/access/logout"; return; }
   sakla.sil();
   taslak.temizle();
   Object.assign(durum, { depo: null, ornek: false, sekme: "liste" });
@@ -1288,19 +1356,24 @@ function cik() {
 
 async function baglan(anahtar, kalici) {
   const yeniDepo = depo(anahtar);
-  const oldu = await calistir(async () => { durum.depo = yeniDepo; await yukle(); });
-  if (!oldu) durum.depo = null;
-  else if (kalici !== undefined) sakla.yaz(anahtar, kalici);
+  const is = calistir(async () => { await yukle(yeniDepo); durum.depo = yeniDepo; });
+  if (SUNUCUDA) ciz();
+  const oldu = await is;
+  if (oldu && kalici !== undefined) sakla.yaz(anahtar, kalici);
   ciz();
 }
 
 async function ornekAc() {
   durum.ornek = true;
   durum.depo = bellekDeposu({ [YOL.ayarlar]: JSON.parse(document.getElementById("ornek-ayarlar").textContent), ...ornekVeri() });
-  if (await calistir(yukle)) ciz();
+  if (await calistir(() => yukle())) ciz();
 }
 
 function girisEkrani() {
+  if (SUNUCUDA) {
+    return h("div", { class: "giris" }, h("h1", {}, "Stüdyo paneli"), h("p", {}, durum.mesgul ? "Fikirler yükleniyor." : "Veriler yüklenemedi."),
+      durum.mesgul ? null : h("div", { class: "dugmeler" }, h("button", { type: "button", class: "ana", onclick: () => location.reload() }, "Yeniden dene"), h("button", { type: "button", onclick: ornekAc }, "Örnek verilerle gez")));
+  }
   const [sahip] = REPO.split("/");
   const olustur = `https://github.com/settings/personal-access-tokens/new?${new URLSearchParams({ name: "Studyo paneli", description: "Studyo admin paneli", target_name: sahip, expires_in: "365", contents: "write" })}`;
   const giris = h("input", { id: "anahtar", type: "password", autocomplete: "off", spellcheck: "false", required: true });
@@ -1352,11 +1425,11 @@ document.addEventListener("visibilitychange", async () => {
   if (document.hidden) { sonGorunme = Date.now(); return; }
   const yazarken = document.activeElement?.matches("input, textarea, select");
   if (!durum.depo || durum.ornek || taslak.liste.length || yazarken || Date.now() - sonGorunme < 6e5) return;
-  if (await calistir(yukle)) ciz();
+  if (await calistir(() => yukle())) ciz();
 });
 
 const kayitli = sakla.oku();
-if (kayitli) baglan(kayitli); else ciz();
+if (SUNUCUDA) baglan(null); else if (kayitli) baglan(kayitli); else ciz();
 
 })();
 </script>
